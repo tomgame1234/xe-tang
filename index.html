@@ -1190,9 +1190,9 @@ function demoView(){ // đặt cảnh diễn vào phần màn hình không bị 
 /* noi-may.js */
 /* ===== NỐI MÁY: đưa tin qua lại giữa hai máy. Có hai cách nối, phần đấu online dùng chung.
    linkRoom: chạy trong trang game trên Claude.
-   linkWeb: chạy ở mọi nơi khác (GitHub, file gửi cho bạn). Hai máy gặp nhau qua trạm chuyển tin công cộng, rồi thử nối thẳng;
-   nối thẳng được thì dùng cho nhanh, không được hoặc bị đứt thì tin vẫn đi qua trạm nên trận không dừng.
-   Cả hai trả về {send(tin), free(), ok(), kind(), close()}; tin tới thì gọi on.msg(tin). Lỗi: taken, none, full, net, room. ===== */
+   linkWeb: chạy ở mọi nơi khác (GitHub, file gửi cho bạn). Hai máy gặp nhau qua Firebase (dùng chung với game Đấu Thú, cùng kiểu phòng 4 số),
+   rồi thử nối thẳng; nối thẳng được thì dùng cho nhanh, không được hoặc bị đứt thì tin vẫn đi qua Firebase nên trận không dừng.
+   Cả hai trả về {send(tin), free(), ok(), kind(), close()}; tin tới thì gọi on.msg(tin). Lỗi: taken, none, full, net, room, khoa. ===== */
 const PHONG="xtgt-";
 const inClaude=()=>typeof window.claude?.use==="function";
 const cho=ms=>new Promise(r=>setTimeout(r,ms)),loi=k=>new Error(k),within=(p,ms,k)=>Promise.race([p,cho(ms).then(()=>{throw loi(k)})]);
@@ -1211,64 +1211,59 @@ async function linkRoom(code,host,on){
  room.onPeers(read,()=>{if(!shut){shut=true;on.dead()}});
  return{send(m){if(!shut)room.presence({...m,host,to:opp}).catch(()=>{})},free(){opp=null;seen=null},ok:()=>room.connected(),kind:()=>"",close:quit}}
 
-/* Trạm chuyển tin (máy chủ MQTT công cộng, miễn phí). Nối cả hai trạm cùng lúc, tin nào tới trước dùng tin đó, một trạm hỏng thì còn trạm kia.
-   Muốn đổi trạm thì sửa danh sách này. */
-const TRAM=window.TRAM_THU||["wss://broker.emqx.io:8084/mqtt","wss://broker.hivemq.com:8884/mqtt"];
+/* Mỗi phòng nằm ở rooms/<mã 4 số>: ô 0 là tin mới nhất của chủ phòng, ô 1 của người vào, h0 và h1 là nhịp báo còn ở trong phòng. */
+const MAYCHU=window.FB_THU||["https://dauthukimcuong-default-rtdb.asia-southeast1.firebasedatabase.app","https://dauthukimcuong-default-rtdb.firebaseio.com","https://dauthukimcuong-default-rtdb.europe-west1.firebasedatabase.app"];
 const DAU=["stun:stun.l.google.com:19302","stun:stun.cloudflare.com:3478"]; // giúp hai máy tìm đường nối thẳng
-const enc=new TextEncoder(),dec=new TextDecoder();
-function tram(url,topics,got){ // một trạm: tự nối lại khi rớt
- let ws=null,up=false,shut=false,buf=new Uint8Array(0),wait=800,ping=0,seen=0;
- const len=n=>{const o=[];do{let b=n%128;n=n>>7;if(n)b|=128;o.push(b)}while(n);return o},str=s=>{const b=enc.encode(s);return[b.length>>8,b.length&255,...b]};
- const put=(h,body)=>{try{ws.send(new Uint8Array([h,...len(body.length),...body]))}catch(_){}};
- function eat(){for(;;){if(buf.length<2)return;let n=0,k=1,m=1,b;do{if(k>=buf.length)return;b=buf[k++];n+=(b&127)*m;m*=128}while(b&128&&k<5);if(buf.length<k+n)return;
-  const h=buf[0]>>4,p=buf.slice(k,k+n);buf=buf.slice(k+n);
-  if(h===2){if(p[1]){ws.close();return}put(0x82,[0,1,...topics.flatMap(t=>[...str(t),0])])}
-  else if(h===9){up=true;wait=800}
-  else if(h===3){const l=(p[0]<<8)+p[1];try{got(JSON.parse(dec.decode(p.slice(2+l))))}catch(_){}}}}
- function go(){if(shut)return;let s;try{s=ws=new WebSocket(url,"mqtt")}catch(_){return}s.binaryType="arraybuffer";buf=new Uint8Array(0);up=false;
-  const slow=setTimeout(()=>{if(!up)s.close()},9000);
-  s.onopen=()=>put(0x10,[...str("MQTT"),4,2,0,60,...str("xt"+Math.random().toString(36).slice(2,14))]);
-  s.onmessage=e=>{if(s!==ws)return;seen=performance.now();const a=new Uint8Array(e.data),b=new Uint8Array(buf.length+a.length);b.set(buf);b.set(a,buf.length);buf=b;eat()};
-  s.onclose=()=>{clearTimeout(slow);if(s!==ws)return;up=false;if(!shut)setTimeout(()=>{if(s===ws)go()},wait),wait=Math.min(8000,wait*1.6)}}
- const beat=setInterval(()=>{if(up){put(0xC0,[]);if(ping&&performance.now()-seen>45000)again();ping=1}},20000);
- function again(){const s=ws;ws=null;up=false;try{s&&s.close()}catch(_){}wait=800;go()}
- go();
- return{up:()=>up,again,say(topic,s){if(up&&ws.bufferedAmount<30000)put(0x30,[...str(topic),...enc.encode(s)])},close(){shut=true;clearInterval(beat);try{put(0xE0,[]);ws.close()}catch(_){}}}}
+let fbUrl="";
+async function fbCall(u,o={}){const c=new AbortController(),t=setTimeout(()=>c.abort(),9000);try{return await fetch(u,{...o,signal:c.signal})}finally{clearTimeout(t)}}
+async function fbBase(){if(fbUrl)return;let no=false;for(const b of MAYCHU){try{const r=await fbCall(b+"/rooms/0000.json");if(r.ok){fbUrl=b;return}if(r.status===401||r.status===403)no=true}catch(_){}}throw loi(no?"khoa":"net")}
+const doc=s=>{try{const v=JSON.parse(s);return v&&typeof v==="object"?v:null}catch(_){return null}},conMoi=h=>typeof h==="string"&&Math.abs(Date.now()-(+h.split("|")[1]||0))<90000;
+/* thư mời nối thẳng, rút gọn còn vài trăm chữ */
+const gonSdp=s=>{const f=k=>(s.match(new RegExp("a="+k+":(.*)"))||[])[1].trim(),c=[...s.matchAll(/a=candidate:\S+ 1 udp \d+ (\S+) (\d+) typ (host|srflx)/gi)].map(m=>[m[1],m[2],m[3][0]].join());return c.length?[f("ice-ufrag"),f("ice-pwd"),f("fingerprint").split(" ")[1].replace(/:/g,""),[...new Set(c)].slice(0,8).join(";")].join("|"):""};
+function moSdp(txt,moi){const q=String(txt).split("|"),I=/^[A-Za-z0-9+\/]{4,256}$/;if(q.length!==4||!I.test(q[0])||!I.test(q[1])||!/^[0-9A-F]{64}$/i.test(q[2]))return"";
+ const c=q[3].split(";").map(x=>x.split(",")).filter(x=>x.length===3&&/^[0-9A-Za-z.:-]{3,64}$/.test(x[0])&&/^\d{1,5}$/.test(x[1])&&/^[hs]$/.test(x[2]));if(!c.length)return"";
+ return["v=0","o=- 1 2 IN IP4 127.0.0.1","s=-","t=0 0","a=group:BUNDLE 0","m=application 9 UDP/DTLS/SCTP webrtc-datachannel","c=IN IP4 0.0.0.0","a=ice-ufrag:"+q[0],"a=ice-pwd:"+q[1],"a=fingerprint:sha-256 "+q[2].match(/../g).join(":"),"a=setup:"+(moi?"actpass":"active"),"a=mid:0","a=sctp-port:5000","a=max-message-size:262144",...c.map((x,k)=>`a=candidate:${k+1} 1 udp ${x[2]==="h"?2122260223-k:1686052607-k} ${x[0]} ${x[1]} typ ${x[2]==="h"?"host":"srflx raddr 0.0.0.0 rport 0"}`),""].join("\r\n")}
 
 async function linkWeb(code,host,on){
- const id=Math.random().toString(36).slice(2,12),base="xtgt1/"+code+"/",mine=base+(host?"h":"g"),his=base+(host?"g":"h");
- let opp=null,last=-1,shut=false,ready=false,found=null,taken=false,sentAt=0,stSent="",fullAt=0;
- const cast=m=>{const s=JSON.stringify({...m,u:id});for(const t of net)t.say(his,s)};
- function hear(m){ // tin tới từ trạm hoặc đường nối thẳng
-  if(shut||!m||typeof m!=="object"||typeof m.u!=="string"||m.u===id||m.to&&m.to!==id)return;
-  if(host){if(m.probe){cast({here:1,to:m.u});return}if(m.u!==opp){if(opp){if(performance.now()-fullAt>500){fullAt=performance.now();cast({full:1,to:m.u})}return}if(m.bye||m.sig)return;opp=m.u;last=-1}
-   if(m.hello){sentAt=0;cast({hi:1,to:m.u});return}}
-  else{if(m.here)return;if(m.full){if(!opp)found?.("full");else if(m.u===opp)on.full();return}if(!m.to&&!opp)return;if(!opp){opp=m.u;last=-1;found?.("ok")}else if(m.u!==opp)return;if(m.hi)return}
-  if(m.sig){signal(m.sig);return}
-  if(!(m.n>last))return;last=m.n;if(ready)on.msg(m)}
- const net=TRAM.map(u=>tram(u,[mine],m=>{if(m&&m.here&&m.to===id)taken=true;hear(m)}));
- /* nối thẳng: người vào phòng chủ động gọi, thư mời và thư trả lời đi qua trạm */
- let pc=null,dc=null,rtcAt=0,offer=null,reply=null,key="",tries=0;
- const direct=()=>dc&&dc.readyState==="open"&&performance.now()-rtcAt<1500;
- const hang=()=>{const p=pc;pc=dc=null;offer=reply=null;try{p&&p.close()}catch(_){}};
- const wire=c=>{dc=c;c.onopen=()=>rtcAt=performance.now();c.onmessage=e=>{if(c!==dc)return;rtcAt=performance.now();try{hear(JSON.parse(e.data))}catch(_){}}};
- const make=()=>{const p=new RTCPeerConnection({iceServers:[{urls:DAU}]});return p},full=p=>new Promise(r=>{if(p.iceGatheringState==="complete")return r();p.onicegatheringstatechange=()=>p.iceGatheringState==="complete"&&r();setTimeout(r,2500)});
- async function call(){if(typeof RTCPeerConnection!=="function"||pc||tries>=3||!opp)return;tries++;const my=key=id+tries;try{const p=pc=make();wire(p.createDataChannel("g",{ordered:false,maxRetransmits:0}));await p.setLocalDescription(await p.createOffer());await full(p);if(pc!==p)return;offer=p.localDescription.sdp;
-   for(let i=0;i<5&&pc===p&&!reply&&!shut;i++){cast({sig:{k:my,o:offer},to:opp});await cho(2000)}await cho(8000);if(pc===p&&dc?.readyState!=="open"){hang();call()}}catch(_){hang()}}
- async function signal(s){try{if(host&&s.o){if(s.k===key){if(reply)cast({sig:{k:key,a:reply},to:opp});return}hang();key=s.k;const p=pc=make(),my=key;p.ondatachannel=e=>wire(e.channel);await p.setRemoteDescription({type:"offer",sdp:s.o});await p.setLocalDescription(await p.createAnswer());await full(p);if(my!==key||pc!==p)return;reply=p.localDescription.sdp;cast({sig:{k:key,a:reply},to:opp})}
-   else if(!host&&s.a&&s.k===key&&pc&&!reply){reply=s.a;await pc.setRemoteDescription({type:"answer",sdp:s.a})}}catch(_){}}
- let lost=0;const wakeUp=()=>{if(document.hidden){lost=performance.now();return}if(lost&&performance.now()-lost>4000||net.some(t=>!t.up()))for(const t of net)if(!t.up()||performance.now()-lost>4000)t.again();lost=0}; // vừa mở lại game sau khi sang Zalo: nối lại ngay
- document.addEventListener("visibilitychange",wakeUp);
- const quit=()=>{if(shut)return;shut=true;document.removeEventListener("visibilitychange",wakeUp);hang();for(const t of net)t.close()};
- try{const t0=performance.now();while(!net.some(t=>t.up())){if(performance.now()-t0>20000)throw loi("net");await cho(60)}
-  if(host){for(let i=0;i<4;i++){const s=JSON.stringify({probe:1,u:id});for(const t of net)t.say(mine,s);await cho(350);if(taken)throw loi("taken")}}
-  else{let r=null;found=v=>r=v;const t1=performance.now();while(!r){if(on.off?.())throw loi("none");if(performance.now()-t1>45000)throw loi("none");cast({hello:1});for(let i=0;i<10&&!r;i++)await cho(100)}if(r==="full")throw loi("full")}}
- catch(e){quit();throw e}
- ready=true;if(!host)call();
- return{send(m){if(shut)return;if(!opp){return}m={...m,to:opp};const now=performance.now(),d=direct();
-   if(dc&&dc.readyState==="open"){try{if(dc.bufferedAmount<30000)dc.send(JSON.stringify({...m,u:id}))}catch(_){}}
-   const st=m.st+"|"+m.rdy+"|"+m.tank+"|"+m.map+"|"+m.mid+"|"+m.ld,gap=d?1000:m.st==="lobby"?300:62;if(m.bye||st!==stSent||now-sentAt>=gap-4){stSent=st;sentAt=now;cast(m)}},
-  free(){opp=null;last=-1;hang();key="";tries=0},ok:()=>net.some(t=>t.up())||!!direct(),kind:()=>direct()?"Hai máy đã nối thẳng":"Đang nối qua máy chủ trung gian",close:()=>setTimeout(quit,300)}}
+ await fbBase();const id=(host?"a":"b")+Math.random().toString(36).slice(2,11),me=host?0:1,foe=1-me,root=fbUrl+"/rooms/"+code,room=async()=>{const r=await fbCall(root+".json");if(!r.ok)throw loi(r.status===401||r.status===403?"khoa":"net");return await r.json()||{}};
+ let opp=null,left=null;
+ try{if(host){const r=await room();if(conMoi(r.h0)||conMoi(r.h1))throw loi("taken");await fbCall(root+".json",{method:"DELETE"})}
+  else for(const t0=performance.now();;){const r=await room(),h=doc(r[0]);if(h&&h.g==="xt"&&h.id&&conMoi(r.h0)){if(r[1]&&conMoi(r.h1))throw loi("full");opp=h.id;break}if(performance.now()-t0>45000||on.off?.())throw loi("none");await cho(1500)}}
+ catch(e){throw["taken","none","full","khoa"].includes(e.message)?e:loi("net")}
+ let shut=false,last=-1,want=null,fly=0,okAt=performance.now(),pause=0,sentAt=0,stSent="",sig=null,noSig=false,now0=null,heardAt=performance.now();
+ const put=(k,v,o)=>fbCall(`${root}/${k}.json?print=silent`,{method:"PUT",body:JSON.stringify(v),...o});
+ function flush(){if(shut||want===null||fly>2||performance.now()<pause)return;const v=want;want=null;fly++; // luôn gửi bản mới nhất, tối đa 3 tin đang bay cùng lúc
+  put(me,v,v.includes('"bye":1')?{keepalive:true}:{}).then(r=>{if(r.ok)okAt=performance.now();else if(sig&&!noSig){noSig=true;push()}else throw 0}).catch(()=>{pause=performance.now()+700;if(want===null)want=v;setTimeout(flush,750)}).finally(()=>{fly--;flush()})}
+ const push=()=>{want=JSON.stringify({g:"xt",id,to:opp,sig:noSig?null:sig,m:now0});flush()};
+ function hear(o){ // tin mới nhất của người kia
+  if(shut||!o||o.g!=="xt"||typeof o.id!=="string")return;
+  if(host){if(!opp){if(o.id===left||!o.m||o.m.bye)return;opp=o.id;last=-1;stSent=""}else if(o.id!==opp)return}
+  else{if(o.id!==opp)return;if(o.to&&o.to!==id){on.full();return}}
+  if(o.sig)signal(o.sig);take(o.m)}
+ function take(m){if(m&&m.n>last){last=m.n;heardAt=performance.now();on.msg(m)}}
+ let es=null,esAt=0;function listen(){try{es&&es.close()}catch(_){}esAt=performance.now();es=new EventSource(`${root}/${foe}.json`);es.addEventListener("put",e=>{const d=doc(e.data);if(d&&typeof d.data==="string")hear(doc(d.data))})}
+ const beat=()=>{if(!shut)put("h"+me,id+"|"+Date.now()).catch(()=>{})};
+ const wipe=()=>{for(const k of host?["0","h0","1","h1"]:["1","h1"])fetch(`${root}/${k}.json`,{method:"DELETE",keepalive:true}).catch(()=>{})};
+ /* nối thẳng: người vào phòng gửi thư mời, chủ phòng trả lời, đều nằm ngay trong ô tin */
+ let pc=null,dc=null,rtcAt=0,key="",done=false,tries=0;
+ const direct=()=>dc&&dc.readyState==="open"&&performance.now()-rtcAt<1500,hang=()=>{const p=pc;pc=dc=null;done=false;try{p&&p.close()}catch(_){}};
+ const wire=c=>{dc=c;c.onopen=()=>rtcAt=performance.now();c.onmessage=e=>{if(c!==dc||shut)return;rtcAt=performance.now();const o=doc(e.data);if(o)take(o)}};
+ const make=()=>new RTCPeerConnection({iceServers:[{urls:DAU}]}),full=p=>new Promise(r=>{const f=()=>p.iceGatheringState==="complete"&&r();p.onicegatheringstatechange=f;f();setTimeout(r,3000)});
+ async function call(){if(typeof RTCPeerConnection!=="function"||pc||tries>=3||shut)return;tries++;try{const p=pc=make();key=id+tries;wire(p.createDataChannel("g",{ordered:false,maxRetransmits:0}));await p.setLocalDescription(await p.createOffer());await full(p);if(pc!==p)return;const c=gonSdp(p.localDescription.sdp);if(!c)return hang();sig={k:key,o:c};push();
+   await cho(16000);if(pc===p&&dc?.readyState!=="open"){hang();call()}}catch(_){hang()}}
+ async function signal(s){try{if(host&&s.o&&s.k!==key){hang();key=s.k;const p=pc=make(),sdp=moSdp(s.o,true);p.ondatachannel=e=>wire(e.channel);await p.setRemoteDescription({type:"offer",sdp});await p.setLocalDescription(await p.createAnswer());await full(p);if(pc!==p)return;const c=gonSdp(p.localDescription.sdp);if(c){sig={k:key,a:c};push()}}
+   else if(!host&&s.a&&s.k===key&&pc&&!done){done=true;await pc.setRemoteDescription({type:"answer",sdp:moSdp(s.a,false)})}}catch(_){}}
+ let lost=0;const wake2=()=>{if(document.hidden)lost=performance.now();else{if(performance.now()-lost>4000){listen();beat()}flush()}}; // vừa quay lại game sau khi sang Zalo
+ document.addEventListener("visibilitychange",wake2);addEventListener("pagehide",wipe);
+ const thu=await put(me,JSON.stringify({g:"xt",id,to:opp,sig:null,m:null})).catch(()=>null),nhip=await put("h"+me,id+"|"+Date.now()).catch(()=>null);
+ if(!thu||!nhip||!thu.ok||!nhip.ok){document.removeEventListener("visibilitychange",wake2);removeEventListener("pagehide",wipe);wipe();throw loi(thu&&nhip?"khoa":"net")}
+ const iv=setInterval(beat,12000);listen();if(!host)call();
+ return{send(m){if(shut)return;now0=m;const now=performance.now(),d=direct();if(!opp)return;
+   if(dc&&dc.readyState==="open")try{if(dc.bufferedAmount<30000)dc.send(JSON.stringify(m))}catch(_){}
+   const st=[m.st,m.rdy,m.tank,m.map,m.mid,m.ld,m.res].join("|"),gap=d?1500:m.st==="play"||m.st==="load"?64:1200;if(m.bye||st!==stSent||now-sentAt>=gap-4){stSent=st;sentAt=now;push()}
+   if(m.st==="play"&&!d&&now-heardAt>3000&&now-esAt>4000)listen()}, // luồng tin bị treo thì mở lại
+  free(){left=opp;opp=null;last=-1;hang();key="";sig=null;tries=0;now0=null;stSent="";push()},ok:()=>performance.now()-okAt<8000||!!direct(),kind:()=>direct()?"Hai máy đã nối thẳng":"Đang nối qua máy chủ",
+  close(){if(shut)return;shut=true;clearInterval(iv);document.removeEventListener("visibilitychange",wake2);removeEventListener("pagehide",wipe);try{es.close()}catch(_){}hang();setTimeout(wipe,1200)}}}
 
 /* dau-online.js */
 /* ===== ĐẤU ONLINE: phòng chờ và trận đấu giữa hai người =====
@@ -1373,7 +1368,7 @@ $("quit").onclick=()=>{$("ask2").hidden=true;if(NET.st!=="play")return;netEnd("l
 
 /* ---------- MÀN HÌNH PHÒNG ---------- */
 const netEl=$("net"),noteEl=$("netNote");let codeIn="",opening=0;
-const NOTE={taken:"Mã phòng bị trùng, bạn bấm tạo lại nhé.",none:"Không thấy phòng này. Bạn xem lại mã, và nhắc chủ phòng mở lại màn hình phòng rồi nhập mã lần nữa.",full:"Phòng này đã đủ 2 người.",net:"Không kết nối được. Bạn kiểm tra mạng rồi thử lại.",
+const NOTE={khoa:"Máy chủ chưa mở quyền. Bạn mở Firebase, xem lại phần Rules của Realtime Database.",taken:"Mã phòng bị trùng, bạn bấm tạo lại nhé.",none:"Không thấy phòng này. Bạn xem lại mã, và nhắc chủ phòng mở lại màn hình phòng rồi nhập mã lần nữa.",full:"Phòng này đã đủ 2 người.",net:"Không kết nối được. Bạn kiểm tra mạng rồi thử lại.",
  room:"Máy này chưa vào được phòng online. Cả hai người cần đăng nhập Claude, và bạn của bạn phải được mời vào trang game."};
 function showNet(v,note=""){netEl.hidden=false;netEl.dataset.v=v;noteEl.textContent=note;$("panel").hidden=false;if(v==="home"){codeIn="";drawCode()}if(v==="lobby")drawLobby(note)}
 function openNet(){wake();if(NET.link&&NET.dead){leaveRoom();showNet("home","Phòng cũ đã đóng, bạn tạo phòng mới nhé.");return}NET.link?toLobby():showNet("home")}
@@ -1386,7 +1381,7 @@ async function join(code,host,tries=0){const my=++opening,n=NET;netEl.dataset.v=
  const on={off:()=>my!==opening,msg:m=>{if(my===opening)netGet(m)},full:()=>{if(my===opening&&n.st==="lobby"&&!n.host){leaveRoom();showNet("home",NOTE.full)}},dead:()=>{if(my!==opening)return;n.link=null;if(n.st==="play")netEnd("lost","Mất kết nối","Phòng online đã bị đóng.");else if(n.st!=="off")showNet("home",NOTE.net);n.st="off"}};
  Object.assign(n,{st:"wait",host,code,o:null,rdy:false,dead:false,mid:0,ld:0,mp:null,tk:null,map:MAPS[store.map]?store.map:"random"});
  try{const l=await openLink(code,host,on);if(my!==opening){l.close();return}n.link=l;n.st="lobby";n.at=performance.now();showNet("lobby")}
- catch(e){if(my!==opening)return;if(host&&e.message==="taken"&&tries<3)return join(newCode(),true,tries+1);n.st="off";showNet("home",NOTE[e.message]||NOTE.net)}}
+ catch(e){if(my!==opening)return;if(host&&e.message==="taken"&&tries<8)return join(newCode(),true,tries+1);n.st="off";showNet("home",NOTE[e.message]||NOTE.net)}}
 const newCode=()=>1000+rnd(9000)+"";
 $("mkRoom").onclick=()=>{wake();join(newCode(),true)};
 $("netBack").onclick=()=>{opening++;const v=netEl.dataset.v;leaveRoom();if(v==="home"){netEl.hidden=true;if(G.mode!=="menu")menu()}else showNet("home")};
