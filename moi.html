@@ -292,9 +292,9 @@ const CHI_SO = {
     tamXa: 9,
     soHo: 3,
     keoDai: 7,
-    tocDo: 178, // xe chạy 173, hổ nhanh hơn một chút
+    tocDo: 196, // xe chạy 173; ban đầu 178, đã tăng 10%
     omCua: 0.06, // mỗi nhịp quay được bao nhiêu, nhỏ thì ôm cua chậm
-    satThuong: 140,
+    satThuong: 110,
     mauHo: 2, // bắn mấy phát thì tan
     cachMoiVo: 0.3, // hai cú vồ cách nhau ít nhất
   },
@@ -1329,6 +1329,12 @@ function castHunt(t){const o=rival(t),a=o?toward(t,o):t.a??0;
  G.bk={by:t,n:0,tg:o,rest:0,cubs,map:null};tone(130,60,.6,"sawtooth",.13);tone(260,110,.5,"square",.04);shake=Math.max(shake,9);clawFx(t.x+8,t.y+8,40)}
 const cubLive=c=>c.ph==="run"&&c.wait<=0;
 function cubEnd(c,ph){c.ph=ph;c.n=0;if(ph==="tan")for(let i=0;i<3;i++)G.fx.push({x:c.x+(i-1)*4,y:c.y-i*2,r:12+i*2,l:22+i*5,m:22+i*5,c:"#dff6ff",smoke:true})}
+function cubWay(a,b,bo){const x=b.x-a.x,y=b.y-a.y,l=Math.hypot(x,y),m=l-bo;for(let s=3;s<m;s+=3)if(wallHit(a.x+x*s/l,a.y+y*s/l,3))return false;return true} // cả thân hổ đi thẳng qua được không
+function cubPath(map,q){ // điểm xa nhất trên đường ngắn nhất tới địch mà hổ chạy thẳng tới được
+ let X=Math.max(0,Math.min(GW-1,Math.round(q.x/C))),Y=Math.max(0,Math.min(GH-1,Math.round(q.y/C))),v=map[Y*GW+X];
+ if(!(v>=0)){let m=1e9,bx=X,by=Y;for(let y=Math.max(0,Y-4);y<=Math.min(GH-1,Y+4);y++)for(let x=Math.max(0,X-4);x<=Math.min(GW-1,X+4);x++){const n=map[y*GW+x];if(n<0)continue;const e=Math.hypot(x*C-q.x,y*C-q.y)+(cubWay(q,{x:x*C,y:y*C},0)?0:30)+n*.05;if(e<m){m=e;bx=x;by=y}}if(m>1e8)return null;X=bx;Y=by;v=map[Y*GW+X]} // sát mép vật cản thì lấy ô trống gần nhất
+ let r={x:X*C,y:Y*C};for(let s=0;s<14&&v>0;s++){let b=-1;for(let j=0;j<4;j++){const x=X+DX[j],y=Y+DY[j];if(x<0||y<0||x>=GW||y>=GH)continue;const n=map[y*GW+x];if(n>=0&&n<v){v=n;b=j}}if(b<0)break;X+=DX[b];Y+=DY[b];const p={x:X*C,y:Y*C};if(s>0&&!cubWay(q,p,0))break;r=p}
+ return r}
 function hunt(){const k=G.bk;if(!k)return;const far=G.net&&k.by.me; // far: địch ở máy kia, máy kia quyết định hổ vồ trúng hay bị bắn tan
  k.n++;if(k.rest>0)k.rest--;const l=foesOf(side(k.by));if(!l.includes(k.tg))k.tg=l.sort((a,b)=>Math.hypot(a.x-k.by.x,a.y-k.by.y)-Math.hypot(b.x-k.by.x,b.y-k.by.y))[0]||null;const o=k.tg;
  if(o&&(k.n%12===1||!k.map))k.map=field(o,2);
@@ -1337,9 +1343,9 @@ function hunt(){const k=G.bk;if(!k)return;const far=G.net&&k.by.me; // far: đ�
   if(far&&c.tx!=null){const x=c.tx-c.x,y=c.ty-c.y;if(Math.hypot(x,y)>50){c.x=c.tx;c.y=c.ty}else{c.x+=x*.22;c.y+=y*.22}c.a+=wrap(c.ta-c.a)*.25;continue}
   if(!o)continue;const dx=o.x+8-c.x,dy=o.y+8-c.y,d=Math.hypot(dx,dy);
   if(d<15&&c.n>10&&k.rest<=0&&!far){k.rest=HOK.gap;clawFx(o.x+8,o.y+8,46);boom(.4,.3);tone(500,140,.2,"sawtooth",.08);if(o.me)shake=12;cubEnd(c,"vo");netEv("g",c.i,1);ultHit(o,HOC.satThuong);continue}
-  let gx=dx,gy=dy;const q={x:c.x-8,y:c.y-8};if(d>12&&!clear(q,o)){ // bị núi che thì chạy vòng theo đường ngắn nhất
-   let X=Math.round(q.x/C),Y=Math.round(q.y/C),v=k.map[Y*GW+X];if(v>0){for(let s=0;s<4&&v>0;s++){let b=null;for(let j=0;j<4;j++){const n=k.map[(Y+DY[j])*GW+X+DX[j]];if(n>=0&&n<v&&X+DX[j]>=0&&X+DX[j]<GW){v=n;b=j}}if(b===null)break;X+=DX[b];Y+=DY[b]}gx=X*C-q.x;gy=Y*C-q.y}}
-  const da=wrap(Math.atan2(gx,-gy)-c.a),tr=c.jam>3?.5:HOK.turn;c.a=wrap(c.a+Math.max(-tr,Math.min(tr,da)));
+  let gx=dx,gy=dy;const q={x:c.x-8,y:c.y-8};if(d>12&&!cubWay(q,o,12)){const p=cubPath(k.map,q);if(p){gx=p.x-q.x;gy=p.y-q.y}} // bị che thì vòng theo đường ngắn nhất
+  if(c.n%30===1){c.ket=c.mx!=null&&Math.hypot(c.x-c.mx,c.y-c.my)<9&&d>20;c.mx=c.x;c.my=c.y} // nửa giây không nhích được bao nhiêu là đang kẹt: cho quay gấp
+  const da=wrap(Math.atan2(gx,-gy)-c.a),tr=c.jam>3||c.ket?.5:HOK.turn;c.a=wrap(c.a+Math.max(-tr,Math.min(tr,da)));
   const sp=(d<13?.25:1)*HOK.speed*Math.min(1,.45+c.n/24)*(Math.abs(da)>1.2?.6:1),vx=Math.sin(c.a)*sp,vy=-Math.cos(c.a)*sp;let ok=false;
   if(!wallHit(q.x+vx,q.y,3)){c.x+=vx;ok=Math.abs(vx)>.2}if(!wallHit(c.x-8,q.y+vy,3)){c.y+=vy;ok=ok||Math.abs(vy)>.2}c.jam=ok?0:(c.jam||0)+1;
   for(const e of k.cubs)if(e!==c&&cubLive(e)){const x=c.x-e.x,y=c.y-e.y,m=Math.hypot(x,y)||1;if(m<12&&!wallHit(c.x-8+x/m*.4,c.y-8+y/m*.4,3)){c.x+=x/m*.4;c.y+=y/m*.4}}} // không chồng lên nhau
@@ -2159,4 +2165,7 @@ function boot(d){menu();if(d&&d.on){begin();pause()}
  const ro=new ResizeObserver(()=>{letGo();fit()});ro.observe($("stage"));fit();requestAnimationFrame(n=>{last=n;loop(n)})}
 hot?.ready?hot.ready(boot):boot(hot?.data);
 window.tankGame={G,tick,draw,begin,go,get P(){return P},take,cast,cam,get zoom(){return zoom},get view(){return[VW,VH]},look,FREE,toDrum:REACH,SOLID,set(k,f){keys=k;firing=f}};
+
+/* vào từ trang dẫn (?b=...): đổi địa chỉ về link gốc, để tải lại, chia sẻ hay lưu ra màn hình chính đều luôn mở bản mới nhất */
+try{if(/^https?:$/.test(location.protocol)&&/[?&]b=/.test(location.search))history.replaceState(null,"","./")}catch(_){}
 </script></body></html>
